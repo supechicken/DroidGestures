@@ -11,12 +11,8 @@
 
 package dev.supechicken666.droidgestures
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.os.Bundle
-import android.os.IBinder
 import android.util.Log
 
 import androidx.activity.ComponentActivity
@@ -31,14 +27,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -73,6 +76,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.SerializationException
 
 import rikka.shizuku.Shizuku
 
@@ -90,13 +95,15 @@ class MainActivity : ComponentActivity() {
         if (gestureService == null) return;
 
         scope.launch {
-            gestureService?.setGestureCmd(null, null)
+            gestureService?.clearGestureAction();
 
             for ((k, v) in ctx.dataStore.data.first().asMap()) {
-                when (v) {
-                    is String -> {
-                        Log.i("DroidGestures", "Applying command for gesture ${k.name}: $v")
-                        gestureService?.setGestureCmd(k.name, v)
+                if (v is String) {
+                    try {
+                        Log.i("DroidGestures", "Applying action for gesture ${k.name}")
+                        Json.decodeFromString<GestureAction>(v).apply(gestureService);
+                    } catch (e: SerializationException) {
+                        Log.e("DroidGestures", "Failed to decode JSON for gesture ${k.name}: $e")
                     }
                 }
             }
@@ -118,87 +125,167 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    fun createGestureItem(ctx: Context, fingerCount: Int, direction: String) {
-        val scope = rememberCoroutineScope()
-		var showDialog by rememberSaveable { mutableStateOf(false) }
-
-        val gestureName = "${fingerCount}FingerSwipe${direction.replaceFirstChar { it.uppercase() }}"
-        val customCommand by remember(gestureName) {
-            ctx.dataStore.data
-                .map { p -> p[stringPreferencesKey(gestureName)] }
-                .distinctUntilChanged()
-        }.collectAsState(initial = null)
-
-		var customCommandEditorValue by rememberSaveable(customCommand) {
-            mutableStateOf(customCommand ?: "")
+    fun createGestureItem(ctx: Context, fingerCount: Int, type: GestureType) {
+        val scope         = rememberCoroutineScope()
+        val actionKeyName = "${fingerCount}_FINGER_${type.name}"
+        val direction     = when (type) {
+            GestureType.UNKNOWN     -> ""
+            GestureType.SWIPE_UP    -> "up"
+            GestureType.SWIPE_DOWN  -> "down"
+            GestureType.SWIPE_LEFT  -> "left"
+            GestureType.SWIPE_RIGHT -> "right"
         }
 
-		ListItem(
-		    supportingContent = {
-                if (customCommand.isNullOrBlank()) {
-                    Text("Default (handled by Android)")
-                } else {
-                    Text("Run shell command: $customCommand")
+        var showDialog by rememberSaveable { mutableStateOf(false) }
+        val customAction by remember(type) {
+            ctx.dataStore.data
+                .map { p -> p[stringPreferencesKey(actionKeyName)] }
+                .distinctUntilChanged()
+                .map { json ->
+                    runCatching {
+                        Json.decodeFromString<GestureAction>(json ?: "")
+                    }.getOrNull()
                 }
+        }.collectAsState(initial = null)
+
+        ListItem(
+            supportingContent = {
+                Text(customAction?.getStatusText() ?: "Default (handled by Android)")
             },
-			colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceBright),
-			modifier = Modifier
-				.fillMaxWidth()
-				.clip(RoundedCornerShape(4.dp))
-				.background(MaterialTheme.colorScheme.surfaceBright)
-				.clickable { showDialog = true }
-		) {
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceBright),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(4.dp))
+                .background(MaterialTheme.colorScheme.surfaceBright)
+                .clickable { showDialog = true }
+        ) {
             Text("Swipe $direction")
         }
 
         if (showDialog) {
-            AlertDialog(
-			    onDismissRequest = { showDialog = false },
-			    title = { Text("Action for $fingerCount-finger swipe $direction") },
-			    text = {
-					OutlinedTextField(
-						value = customCommandEditorValue,
-						label = { Text("Shell command to run") },
-                        supportingText = {
-                            Column {
-                                Text("Use 'input keycombination' for keybinds")
-                                Text("Use 'am start' for launching apps")
-                                Text("")
-                                Text("Leave empty for default action")
-                            }
-                        },
-                        shape = RoundedCornerShape(15.dp),
-						onValueChange = { customCommandEditorValue = it },
-                        modifier = Modifier.fillMaxWidth(),
-						singleLine = true
-					)
-				},
-				confirmButton = {
-					TextButton(onClick = {
-                        val unsetCmd = customCommandEditorValue.isBlank()
+            var dropdownExpanded by remember { mutableStateOf(false) }
+            var selectedActionDescription by rememberSaveable(customAction) {
+                mutableStateOf(customAction?.actionType?.metadata?.description ?: GestureAction.description)
+            }
+            val selectedActionType = GestureAction.Type.getEnumFromDescription(selectedActionDescription)
+            var customArgsEditorValue by rememberSaveable(customAction, selectedActionType) {
+                mutableStateOf(
+                    if (customAction?.actionType == selectedActionType) {
+                        customAction?.getEditorValue() ?: ""
+                    } else {
+                        ""
+                    }
+                )
+            }
 
+            AlertDialog(
+                onDismissRequest = { showDialog = false },
+                title            = { Text("Action for $fingerCount-finger swipe $direction") },
+                text             = {
+                    Column {
+                        ExposedDropdownMenuBox(
+                            expanded         = dropdownExpanded,
+                            onExpandedChange = { dropdownExpanded = it },
+                        ) {
+                            OutlinedTextField(
+                                enabled       = false,
+                                readOnly      = true,
+                                value         = selectedActionDescription,
+                                shape         = RoundedCornerShape(15.dp),
+                                onValueChange = {},
+                                label         = { Text("Action type") },
+                                trailingIcon  = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = dropdownExpanded)
+                                },
+                                colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(
+                                    disabledTextColor         = MaterialTheme.colorScheme.onSurface,
+                                    disabledBorderColor       = MaterialTheme.colorScheme.outline,
+                                    disabledLabelColor        = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    disabledTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth()
+                            )
+
+                            ExposedDropdownMenu(
+                                expanded         = dropdownExpanded,
+                                shape            = RoundedCornerShape(15.dp),
+                                modifier         = Modifier.heightIn(max = 200.dp),
+                                onDismissRequest = { dropdownExpanded = false }
+                            ) {
+                                GestureAction.Type.getDescriptions().forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option) },
+                                        onClick = {
+                                            selectedActionDescription = option
+                                            dropdownExpanded = false
+                                        },
+                                        contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedActionType.configurable) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value          = customArgsEditorValue,
+                                label          = { Text(selectedActionType.metadata.configBoxLabel) },
+                                supportingText = { Text(selectedActionType.metadata.configBoxHint) },
+                                onValueChange  = { customArgsEditorValue = it },
+                                textStyle      = TextStyle(fontFamily = FontFamily.Monospace),
+                                shape          = RoundedCornerShape(15.dp),
+                                modifier       = Modifier.fillMaxWidth(),
+                                singleLine     = true
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
                         // Save changes
                         scope.launch {
                             ctx.dataStore.edit { settings ->
-                                if (unsetCmd) {
-                                    settings.remove(stringPreferencesKey(gestureName))
-                                } else {
-                                    settings[stringPreferencesKey(gestureName)] = customCommandEditorValue
+                                when (selectedActionType) {
+                                    GestureAction.Type.DEFAULT -> {
+                                        settings.remove(stringPreferencesKey(actionKeyName))
+                                    }
+                                    GestureAction.Type.KEYBIND -> {
+                                        val action = KeybindAction(fingerCount, type, customArgsEditorValue.split("+").filterNot(String::isEmpty))
+                                        settings[stringPreferencesKey(actionKeyName)] = Json.encodeToString<GestureAction>(action)
+                                    }
+                                    GestureAction.Type.SHELL_CMD -> {
+                                        val action = ShellCommandAction(fingerCount, type, customArgsEditorValue)
+                                        settings[stringPreferencesKey(actionKeyName)] = Json.encodeToString<GestureAction>(action)
+                                    }
+                                    GestureAction.Type.WIN_SWITCHER -> {
+                                        val action = WindowSwitcherAction(fingerCount, type)
+                                        settings[stringPreferencesKey(actionKeyName)] = Json.encodeToString<GestureAction>(action)
+                                    }
+                                    GestureAction.Type.WORKSPACE_SWITCHER -> {
+                                        val action = WorkspaceSwitcherAction(fingerCount, type)
+                                        settings[stringPreferencesKey(actionKeyName)] = Json.encodeToString<GestureAction>(action)
+                                    }
+                                    GestureAction.Type.WIN_TILER -> {
+                                        val action = WindowTilerAction(fingerCount, type)
+                                        settings[stringPreferencesKey(actionKeyName)] = Json.encodeToString<GestureAction>(action)
+                                    }
                                 }
                             }
                             applySavedSettings(ctx, scope)
                         }
 
-                        if (unsetCmd) {
-                            Log.i("DroidGestures", "Command unset for $fingerCount-finger swipe $direction")
+                        if (selectedActionType == GestureAction.Type.DEFAULT) {
+                            Log.i("DroidGestures", "Action unset for $fingerCount-finger swipe $direction")
                         } else {
-						    Log.i("DroidGestures", "Configured command for $fingerCount-finger swipe $direction: $customCommand")
+                            Log.i("DroidGestures", "Configured action for $fingerCount-finger swipe $direction")
                         }
 
                         showDialog = false
-					}) { Text("Done") }
-			    }
-	        )
+                    }) { Text("Done") }
+                }
+            )
         }
     }
 
@@ -210,21 +297,21 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 ShizukuWrapper.statusChangeFlow().collect { (connected, authorized, service) ->
-                    shizukuConnected = connected
+                    shizukuConnected  = connected
                     shizukuAuthorized = authorized
-                    gestureService = service
+                    gestureService    = service
 
                     statusMessage = when {
                         gestureService != null -> "DroidGesture service is running"
-                        shizukuAuthorized -> "DroidGesture service stopped"
-                        shizukuConnected -> "Shizuku permission denied"
-                        else -> "Unable to connect to Shizuku (is Shizuku installed?)"
+                        shizukuAuthorized      -> "DroidGesture service stopped"
+                        shizukuConnected       -> "Shizuku permission denied"
+                        else                   -> "Unable to connect to Shizuku (is Shizuku installed?)"
                     }
 
                     actionBtnText = when {
                         gestureService != null -> "Stop"
-                        shizukuAuthorized -> "Start"
-                        else -> "Authorize"
+                        shizukuAuthorized      -> "Start"
+                        else                   -> "Authorize"
                     }
 
                     if (gestureService != null) applySavedSettings(this@MainActivity, lifecycleScope)
@@ -233,7 +320,7 @@ class MainActivity : ComponentActivity() {
         }
 
 		setContent {
-			val ctx = LocalContext.current
+			val ctx         = LocalContext.current
 			val colorScheme = when {
 				isSystemInDarkTheme() -> dynamicDarkColorScheme(ctx)
 				else -> dynamicLightColorScheme(ctx)
@@ -242,7 +329,7 @@ class MainActivity : ComponentActivity() {
 			MaterialTheme(colorScheme = colorScheme) {
 				Surface(
 					modifier = Modifier.fillMaxSize(),
-					color = MaterialTheme.colorScheme.surfaceContainer
+					color    = MaterialTheme.colorScheme.surfaceContainer
 				) {
 					Column(
                         modifier = Modifier
@@ -251,16 +338,14 @@ class MainActivity : ComponentActivity() {
                             .padding(16.dp)
                     ) {
 						Surface(
-							modifier = Modifier.fillMaxWidth(),
-							shape = RoundedCornerShape(20.dp),
-							color = MaterialTheme.colorScheme.secondaryContainer,
-							contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+							shape        = RoundedCornerShape(20.dp),
+							color        = MaterialTheme.colorScheme.secondaryContainer,
+							contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+							modifier     = Modifier.fillMaxWidth(),
 						) {
 							Row(
-								modifier = Modifier
-									.fillMaxWidth()
-									.padding(16.dp),
-								verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+								modifier          = Modifier.fillMaxWidth().padding(16.dp)
 							) {
 								Text(text = statusMessage)
 								Spacer(modifier = Modifier.weight(1f))
@@ -275,23 +360,23 @@ class MainActivity : ComponentActivity() {
 						    Spacer(modifier = Modifier.height(12.dp))
                             Column {
                                 Text(
-                                    text = "Actions for $i-finger swipe",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text     = "Actions for $i-finger swipe",
+                                    style    = MaterialTheme.typography.labelMedium,
+                                    color    = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(8.dp)
                                 )
 							    Surface(
-								    modifier = Modifier.fillMaxWidth(),
-								    shape = RoundedCornerShape(20.dp),
-								    color = androidx.compose.ui.graphics.Color.Transparent
+								    shape    = RoundedCornerShape(20.dp),
+								    color    = androidx.compose.ui.graphics.Color.Transparent,
+							        modifier = Modifier.fillMaxWidth()
 							    ) {
 								    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-									    createGestureItem(ctx, i, "up")
-									    createGestureItem(ctx, i, "down")
-									    createGestureItem(ctx, i, "left")
-									    createGestureItem(ctx, i, "right")
+									    createGestureItem(ctx, i, GestureType.SWIPE_UP)
+									    createGestureItem(ctx, i, GestureType.SWIPE_DOWN)
+									    createGestureItem(ctx, i, GestureType.SWIPE_LEFT)
+									    createGestureItem(ctx, i, GestureType.SWIPE_RIGHT)
 								    }
 							    }
                             }

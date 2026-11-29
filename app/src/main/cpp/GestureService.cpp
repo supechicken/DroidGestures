@@ -14,11 +14,17 @@
 #include <optional>
 #include <jni.h>
 
+#include "AndroidKeycode.h"
+#include "GestureAction.h"
 #include "GestureProcesser.h"
 #include "InputDevice.h"
 #include "Log.h"
 
-static std::unique_ptr<GestureProcesser> gestureProcesser;
+#include "action/KeybindAction.h"
+#include "action/ShellCommandAction.h"
+#include "action/WindowSwitcherAction.h"
+
+static std::optional<GestureProcesser> gestureProcesser;
 
 static void getTouchpadDevice(std::shared_ptr<InputDevice>& device) {
     device = std::make_shared<InputDevice>();
@@ -46,6 +52,16 @@ static void getTouchpadDevice(std::shared_ptr<InputDevice>& device) {
     }
 }
 
+static auto jStringToCharPtr(JNIEnv* env, jstring jstr) {
+    auto deleter = [env, jstr](const char* cstr) {
+        env->ReleaseStringUTFChars(jstr, cstr);
+        env->DeleteLocalRef(jstr);
+    };
+
+    const char* cstr = jstr ? env->GetStringUTFChars(jstr, nullptr) : nullptr;
+    return std::unique_ptr<const char, decltype(deleter)>(cstr, deleter);
+}
+
 extern "C" JNIEXPORT void JNICALL Java_dev_supechicken666_droidgestures_GestureService_start(
     JNIEnv* /* env */,
     jobject /* this */
@@ -53,57 +69,93 @@ extern "C" JNIEXPORT void JNICALL Java_dev_supechicken666_droidgestures_GestureS
     std::shared_ptr<InputDevice> device;
     getTouchpadDevice(device);
 
-    if (device == nullptr) return;
-
-    gestureProcesser = std::make_unique<GestureProcesser>(device);
-    gestureProcesser->start();
+    if (device) gestureProcesser.emplace(device).start();
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_supechicken666_droidgestures_GestureService_stop(
     JNIEnv* /* env */,
     jobject /* this */
 ) {
-    if (gestureProcesser) gestureProcesser->stop();
+    if (gestureProcesser.has_value()) gestureProcesser.reset();
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_dev_supechicken666_droidgestures_GestureService_setGestureCmd(
-    JNIEnv* env,
-    jobject /* this */,
-    jstring gesture,
-    jstring command
+extern "C" JNIEXPORT void JNICALL Java_dev_supechicken666_droidgestures_GestureService_clearGestureAction(
+    JNIEnv* /* env */,
+    jobject /* this */
 ) {
-    bool ret = true;
+    if (gestureProcesser.has_value()) gestureProcesser.value().customGestures.activeActions.clear();
+}
 
-    const char *gestureString = gesture ? env->GetStringUTFChars(gesture, nullptr) : nullptr,
-               *commandString = command ? env->GetStringUTFChars(command, nullptr) : nullptr;
+extern "C" JNIEXPORT void JNICALL Java_dev_supechicken666_droidgestures_GestureService_setGestureAction(
+    JNIEnv*      env,
+    jobject      /* this */,
+    jint         fingerCount,
+    jint         gestureType,
+    jint         actionType,
+    jobjectArray actionArgs
+) {
+    if (!gestureProcesser.has_value() || !actionArgs) return;
+    auto& activeActions = gestureProcesser.value().customGestures.activeActions;
 
-    // Reset all commands if gesture is null
-    if (gestureString == nullptr) {
-        Log::info("Reset all gesture commands", gestureString);
-        for (auto& [k, v] : gestureProcesser->customGestureCmds) v = std::nullopt;
-        goto cleanup;
+    std::shared_ptr<GestureAction> newAction = nullptr;
+
+    switch (static_cast<GestureAction::Type>(actionType)) {
+        case GestureAction::Type::DEFAULT: {
+            Log::warn("Empty action provided");
+            return;
+        }
+        case GestureAction::Type::KEYBIND: {
+            auto action = new KeybindAction(
+                fingerCount,
+                static_cast<GestureType>(gestureType),
+                static_cast<GestureAction::Type>(actionType)
+            );
+
+            // Convert every key name into keycodes
+            for (int i = 0; i < env->GetArrayLength(actionArgs); i++) {
+                auto keyName = jStringToCharPtr(env, reinterpret_cast<jstring>(env->GetObjectArrayElement(actionArgs, i)));
+
+                if (auto it = kAndroidKeycode.find(keyName.get()); it != kAndroidKeycode.end()) {
+                    action->keys.emplace_back(it->second);
+                } else {
+                    Log::warn("Invalid key: {}", keyName.get());
+                }
+            }
+
+            newAction.reset(action);
+            break;
+        }
+        case GestureAction::Type::SHELL_CMD: {
+            auto action = new ShellCommandAction(
+                fingerCount,
+                static_cast<GestureType>(gestureType),
+                static_cast<GestureAction::Type>(actionType)
+            );
+
+            if (env->GetArrayLength(actionArgs) != 1) {
+                Log::err("Too many/little argument, must be one only");
+                return;
+            }
+
+            auto command = jStringToCharPtr(env, reinterpret_cast<jstring>(env->GetObjectArrayElement(actionArgs, 0)));
+            action->command = command.get();
+
+            newAction.reset(action);
+            break;
+        }
+        case GestureAction::Type::WIN_SWITCHER: {
+            auto action = new WindowSwitcherAction(
+                fingerCount,
+                static_cast<GestureType>(gestureType),
+                static_cast<GestureAction::Type>(actionType)
+            );
+
+            newAction.reset(action);
+            break;
+        }
     }
 
-    // Set command for gesture
-    if (
-        auto it = gestureProcesser->customGestureCmds.find(gestureString);
-        it == gestureProcesser->customGestureCmds.end()
-    ) {
-        Log::err("Gesture {} does not exist", gestureString);
-        ret = false;
-        goto cleanup;
-    } else {
-        it->second = command ? std::optional<std::string>(commandString) : std::nullopt;
-    }
-
-    if (command) {
-        Log::info("Configured command for gesture {}: {}", gestureString, commandString);
-    } else {
-        Log::info("Command unset for gesture {}", gestureString);
-    }
-
-cleanup:
-    if (command) env->ReleaseStringUTFChars(command, commandString);
-    if (gesture) env->ReleaseStringUTFChars(gesture, gestureString);
-    return ret;
+    activeActions.emplace_back(newAction);
+    Log::info("Action set for {}-finger gesture ({}), new length = {}",
+              fingerCount, static_cast<int>(gestureType), activeActions.size());
 }

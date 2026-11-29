@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("DroidGesturesJNI")
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -12,7 +12,7 @@ file(GLOB_RECURSE CPP_SOURCES CONFIGURE_DEPENDS
 
 add_library(droidgestures SHARED ${CPP_SOURCES})
 
-target_compile_options(droidgestures PRIVATE -O3 -flto=thin)
+target_compile_options(droidgestures PRIVATE -Wall -Wextra -O3 -flto=thin -fexperimental-library)
 target_link_options(droidgestures PRIVATE -flto=thin -s)
 
 target_include_directories(droidgestures PRIVATE

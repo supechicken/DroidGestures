@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
@@ -28,8 +29,8 @@ android {
         applicationId = "dev.supechicken666.droidgestures"
         minSdk = 34
         targetSdk = 37
-        versionCode = 101
-        versionName = "1.0.1"
+        versionCode = 110
+        versionName = "1.1.0"
 
         ndk {
             abiFilters.clear()
@@ -70,6 +71,7 @@ dependencies {
 
     // Jetpack DataStore
     implementation("androidx.datastore:datastore-preferences:1.3.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     // Shizuku API
     implementation("dev.rikka.shizuku:api:13.1.5")

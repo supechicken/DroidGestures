@@ -11,24 +11,35 @@
 
 package dev.supechicken666.droidgestures
 
-import android.util.Log
 import kotlin.system.exitProcess
 
 class GestureService : IGestureService.Stub() {
-    private external fun start(): Unit
-    private external fun stop(): Unit
-    override external fun setGestureCmd(gesture: String?, command: String?): Boolean
+    @Synchronized external fun start(): Unit
+    @Synchronized external fun stop(): Unit
+
+    @Synchronized override external fun clearGestureAction(): Unit
+    @Synchronized override external fun setGestureAction(
+        fingerCount: Int,
+        gestureType: Int,
+        actionType: Int,
+        actionArgs: Array<String>
+    ): Unit
 
     init {
         System.loadLibrary("droidgestures")
         start()
     }
 
+    @Synchronized
     override fun destroy() {
-        stop()
-        exitProcess(0)
+        try {
+            stop()
+        } finally {
+            exitProcess(0)
+        }
     }
 
+    @Synchronized
     override fun restart() {
         stop()
         start()
